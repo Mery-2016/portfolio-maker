@@ -150,8 +150,6 @@ export const aiRoutes: FastifyPluginAsync = async (fastify) => {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive',
-      'Access-Control-Allow-Origin': request.headers.origin || '*',
-      'Access-Control-Allow-Credentials': 'true',
     });
 
     const sendEvent = (event: string, payload: any) => {

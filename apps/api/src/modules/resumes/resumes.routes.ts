@@ -10,8 +10,8 @@ export const resumesRoutes: FastifyPluginAsync = async (fastify) => {
 
   // Create
   fastify.post('/resumes', async (request, reply) => {
-    const body = (request.body || {}) as { language?: Lang; id?: string };
-    const resume = dbStore.createResume(body.id, request.session, body.language || 'ru');
+    const body = (request.body || {}) as { language?: Lang };
+    const resume = dbStore.createResume(request.session, body.language || 'ru');
     return reply.status(201).send({
       id: resume.id,
       version: resume.version,

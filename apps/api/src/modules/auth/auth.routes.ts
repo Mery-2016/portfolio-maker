@@ -9,30 +9,15 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
     };
   });
 
-  fastify.post('/auth/email/request', async (request, reply) => {
-    const body = request.body as { email?: string };
-    if (!body?.email) {
-      return reply.status(400).send({
-        error: { code: 'VALIDATION_ERROR', message: 'Укажите email' },
+  // Вход по email не готов: письма не отправляются, проверить код нельзя.
+  // Прежняя заглушка принимала любой код и открывала чужие резюме.
+  for (const step of ['request', 'verify']) {
+    fastify.post(`/auth/email/${step}`, async (request, reply) => {
+      return reply.status(501).send({
+        error: { code: 'NOT_AVAILABLE', message: 'Вход по email пока недоступен' },
       });
-    }
-    // Mock code send
-    return reply.status(204).send();
-  });
-
-  fastify.post('/auth/email/verify', async (request, reply) => {
-    const body = request.body as { email?: string; code?: string };
-    if (!body?.email || !body?.code) {
-      return reply.status(400).send({
-        error: { code: 'VALIDATION_ERROR', message: 'Укажите email и код' },
-      });
-    }
-
-    const userId = 'usr_' + Buffer.from(body.email).toString('hex').slice(0, 12);
-    request.session.userId = userId;
-
-    return { userId };
-  });
+    });
+  }
 
   fastify.post('/auth/logout', async (request, reply) => {
     reply.clearCookie('sid', { path: '/' });

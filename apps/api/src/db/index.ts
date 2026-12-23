@@ -65,6 +65,7 @@ class DatabaseStore {
   private exports: Map<string, DbExport> = new Map(); // id -> DbExport
   private aiGenerations: DbAiGeneration[] = [];
   private dbFilePath = path.join(DATA_DIR, 'store.json');
+  public ready: Promise<void> = Promise.resolve();
   private neonSql: NeonQueryFunction<false, false> | null = null;
 
   constructor() {
@@ -72,7 +73,7 @@ class DatabaseStore {
     if (dbUrl) {
       try {
         this.neonSql = neon(dbUrl);
-        this.loadFromNeon().catch(err => console.error('Neon initial load error:', err));
+        this.ready = this.loadFromNeon().catch(err => console.error('Neon initial load error:', err));
       } catch (err) {
         console.error('Failed to init Neon connection:', err);
       }
@@ -133,6 +134,7 @@ class DatabaseStore {
         data = EXCLUDED.data,
         version = EXCLUDED.version,
         updated_at = EXCLUDED.updated_at
+      WHERE resumes.owner_session = EXCLUDED.owner_session
     `.catch(err => console.error('Neon syncResume error:', err));
   }
 
@@ -224,8 +226,9 @@ class DatabaseStore {
     return resume;
   }
 
-  public createResume(id: string | undefined, session: DbSession, language: any = 'ru'): DbResume {
-    const resumeId = id || crypto.randomUUID();
+  public createResume(session: DbSession, language: any = 'ru'): DbResume {
+    // Номер выбирает только сервер: с чужим номером можно было перезаписать чужое резюме.
+    const resumeId = crypto.randomUUID();
     const data = createDefaultResumeData(resumeId, language);
     const now = new Date().toISOString();
 

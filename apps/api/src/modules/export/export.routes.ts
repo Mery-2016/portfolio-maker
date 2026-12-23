@@ -179,7 +179,7 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get('/exports/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
     const exp = dbStore.getExport(id);
-    if (!exp) {
+    if (!exp || !dbStore.getResume(exp.resumeId, request.session)) {
       return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Экспорт не найден' } });
     }
     return {

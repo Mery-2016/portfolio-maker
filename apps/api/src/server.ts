@@ -7,7 +7,6 @@ if (!process.env.VERCEL) {
 }
 import fs from 'fs';
 import Fastify from 'fastify';
-import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
@@ -34,17 +33,9 @@ const server = Fastify({
   },
 });
 
-// Register CORS
-await server.register(cors, {
-  origin: true,
-  credentials: true,
-  methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-});
-
-// Register cookies
-await server.register(cookie, {
-  secret: process.env.SESSION_SECRET || 'cvb-session-secret-key-1234567890',
-});
+// Сайт и API на одном адресе, поэтому запросы с других сайтов (CORS) не разрешены.
+// Cookie сессии — случайный токен, подпись и секрет для неё не нужны.
+await server.register(cookie);
 
 // Register multipart for photos
 await server.register(multipart, {
@@ -104,7 +95,8 @@ server.setErrorHandler((error: any, request, reply) => {
   reply.status(statusCode).send({
     error: {
       code: (error as any).code || 'SERVER_ERROR',
-      message: error.message || 'Внутренняя ошибка сервера',
+      // Подробности внутренних ошибок остаются в журнале сервера.
+      message: statusCode < 500 ? error.message : 'Внутренняя ошибка сервера',
     },
   });
 });
