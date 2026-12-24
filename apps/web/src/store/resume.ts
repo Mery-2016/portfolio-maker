@@ -6,7 +6,7 @@ import {
   migrateResume,
   SectionKey,
 } from '@cvb/shared';
-import { patchResume, fetchResume } from '../lib/api.js';
+import { ApiError, patchResume } from '../lib/api.js';
 
 interface ToastState {
   message: string;
@@ -65,7 +65,26 @@ interface ResumeStore {
   triggerSave: () => void;
 }
 
-let saveTimer: any = null;
+const SAVE_DELAY = 1500;
+const RETRY_DELAY = 10_000;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let saving = false;
+
+// Правки, которые сервер ещё не подтвердил. Запись удаляется только после сохранения в базе.
+const unsavedKey = (id: string) => `cvb:resume:${id}`;
+function readUnsaved(id: string): ResumeData | null {
+  try {
+    const value = localStorage.getItem(unsavedKey(id));
+    return value ? JSON.parse(value) : null;
+  } catch {
+    return null;
+  }
+}
+function clearUnsaved(id: string) {
+  try {
+    localStorage.removeItem(unsavedKey(id));
+  } catch {}
+}
 
 export const useResumeStore = create<ResumeStore>((set, get) => {
   const initialTheme = (typeof window !== 'undefined' && localStorage.getItem('cvb:theme') === 'dark') ? 'dark' : 'light';
@@ -111,22 +130,18 @@ export const useResumeStore = create<ResumeStore>((set, get) => {
     hideToast: () => set({ toast: null }),
 
     initResume: (id, initialData, version = 1) => {
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = null;
       const data = initialData || createDefaultResumeData(id);
-      // Check localStorage for offline cached updates
-      if (typeof window !== 'undefined') {
-        const localKey = `cvb:resume:${id}`;
-        const localCached = localStorage.getItem(localKey);
-        if (localCached) {
-          try {
-            const parsed = JSON.parse(localCached);
-            if (new Date(parsed.updatedAt) > new Date(data.updatedAt)) {
-              set({ data: migrateResume(parsed), serverVersion: version });
-              return;
-            }
-          } catch {}
-        }
-      }
-      set({ data: migrateResume(data), serverVersion: version });
+      const unsaved = readUnsaved(id);
+      set({
+        data: migrateResume(unsaved ?? data),
+        serverVersion: version,
+        saveState: 'idle',
+        lastSavedAt: null,
+      });
+      // Есть правки, которые сервер не подтвердил: досылаем их.
+      if (unsaved) get().triggerSave();
     },
 
     updateData: (patch) => {
@@ -151,8 +166,10 @@ export const useResumeStore = create<ResumeStore>((set, get) => {
       };
 
       // Cache locally immediately
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(`cvb:resume:${updated.id}`, JSON.stringify(updated));
+      try {
+        localStorage.setItem(unsavedKey(updated.id), JSON.stringify(updated));
+      } catch {
+        // Хранилище браузера недоступно или заполнено: правка всё равно уйдёт на сервер.
       }
 
       set({ data: updated });
@@ -375,34 +392,51 @@ export const useResumeStore = create<ResumeStore>((set, get) => {
       }
     },
 
-    // Debounced autosave
+    // Автосохранение. «Сохранено» показывается только после ответа сервера о записи в базу.
     triggerSave: () => {
       if (saveTimer) clearTimeout(saveTimer);
       set({ saveState: 'saving' });
-
-      saveTimer = setTimeout(async () => {
-        const state = get();
-        try {
-          const result = await patchResume(state.data.id, state.serverVersion, state.data);
-          if (result.status === 'ok') {
-            const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            set({
-              serverVersion: result.version,
-              saveState: 'saved',
-              lastSavedAt: `Сохранено в ${timeStr}`,
-            });
-          } else if (result.status === 'conflict') {
-            // Version conflict: merge and re-save
-            set({
-              data: migrateResume({ ...result.data, ...state.data }),
-              serverVersion: result.version,
-            });
-            get().triggerSave();
-          }
-        } catch (err) {
-          set({ saveState: 'offline' });
-        }
-      }, 1500);
+      saveTimer = setTimeout(() => void save(), SAVE_DELAY);
     },
   };
+
+  async function save(): Promise<void> {
+    saveTimer = null;
+    // Одновременно идёт только один запрос: после него уйдут правки, сделанные за это время.
+    if (saving) return;
+    saving = true;
+    const { data: sent, serverVersion } = get();
+    let retryIn: number | null = null;
+    try {
+      const result = await patchResume(sent.id, serverVersion, sent);
+      const current = get().data;
+      if (current.id !== sent.id) {
+        // Пока шёл запрос, открыли другое резюме.
+        if (result.status === 'ok' && readUnsaved(sent.id)?.updatedAt === sent.updatedAt) clearUnsaved(sent.id);
+      } else if (result.status === 'conflict') {
+        // Правки посетителя важнее версии на сервере, отправляем их ещё раз поверх неё.
+        set({ data: migrateResume({ ...result.data, ...current }), serverVersion: result.version });
+        retryIn = 0;
+      } else if (current === sent) {
+        clearUnsaved(sent.id);
+        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        set({ serverVersion: result.version, saveState: 'saved', lastSavedAt: `Сохранено в ${time}` });
+      } else {
+        set({ serverVersion: result.version, saveState: 'saving' });
+      }
+    } catch (err) {
+      if (get().data.id === sent.id) {
+        // Нет ответа — нет сети. Ответ с ошибкой — сервер не записал правку.
+        const refused = err instanceof ApiError;
+        set({ saveState: refused ? 'error' : 'offline' });
+        if (!refused || err.status >= 500) retryIn = RETRY_DELAY;
+      }
+    } finally {
+      saving = false;
+    }
+    const edited = get().data !== sent && get().saveState === 'saving';
+    if (!saveTimer && (retryIn !== null || edited)) {
+      saveTimer = setTimeout(() => void save(), retryIn ?? 0);
+    }
+  }
 });

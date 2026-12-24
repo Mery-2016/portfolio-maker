@@ -96,7 +96,12 @@ server.setErrorHandler((error: any, request, reply) => {
     error: {
       code: (error as any).code || 'SERVER_ERROR',
       // Подробности внутренних ошибок остаются в журнале сервера.
-      message: statusCode < 500 ? error.message : 'Внутренняя ошибка сервера',
+      message:
+        statusCode < 500
+          ? error.message
+          : error.code === 'STORAGE_UNAVAILABLE'
+            ? 'База данных не отвечает. Попробуйте ещё раз'
+            : 'Внутренняя ошибка сервера',
     },
   });
 });

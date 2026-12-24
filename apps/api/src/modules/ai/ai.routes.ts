@@ -1,5 +1,5 @@
 import { FastifyPluginAsync } from 'fastify';
-import { dbStore } from '../../db/index.js';
+import { dbStore, StorageError } from '../../db/index.js';
 import { generateMockAiResponse } from '@cvb/ai-prompts';
 import { SectionKey } from '@cvb/shared';
 
@@ -15,7 +15,7 @@ export const aiRoutes: FastifyPluginAsync = async (fastify) => {
   // Usage
   fastify.get('/resumes/:id/ai/usage', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const resume = dbStore.getResume(id, request.session);
+    const resume = await dbStore.getResume(id, request.session);
     if (!resume) {
       return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Резюме не найдено' } });
     }
@@ -34,7 +34,7 @@ export const aiRoutes: FastifyPluginAsync = async (fastify) => {
   // Pre-flight & completeness check (FR-13)
   fastify.post('/resumes/:id/ai/check', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const resume = dbStore.getResume(id, request.session);
+    const resume = await dbStore.getResume(id, request.session);
     if (!resume) {
       return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Резюме не найдено' } });
     }
@@ -110,7 +110,7 @@ export const aiRoutes: FastifyPluginAsync = async (fastify) => {
   // Full AI Generation with SSE (SPEC §4.6)
   fastify.post('/resumes/:id/ai/generate', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const resume = dbStore.getResume(id, request.session);
+    const resume = await dbStore.getResume(id, request.session);
     if (!resume) {
       return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Резюме не найдено' } });
     }
@@ -220,19 +220,21 @@ export const aiRoutes: FastifyPluginAsync = async (fastify) => {
         projects: updatedProjects,
       };
 
-      const updateResult = dbStore.updateResume(id, resume.version, updatedPatch, request.session);
-      const newVersion = updateResult.status === 'ok' ? updateResult.version : resume.version + 1;
+      const updateResult = await dbStore.updateResume(id, resume.version, updatedPatch, request.session);
+      if (updateResult.status !== 'ok') {
+        throw new Error('Резюме изменилось во время правки. Запустите её ещё раз');
+      }
 
       dbStore.recordAiGeneration(id, 'full', 'claude-sonnet-5-5', 'ok');
 
       // Send done event
       sendEvent('done', {
-        version: newVersion,
+        version: updateResult.version,
         warnings: [],
         usage: { used: usedToday + 1, limit: 20 },
       });
     } catch (err: any) {
-      sendEvent('error', { code: 'AI_PROVIDER_ERROR', message: err.message });
+      sendEvent('error', { code: 'AI_PROVIDER_ERROR', message: err instanceof StorageError ? 'Не удалось сохранить правку. Попробуйте ещё раз' : err.message });
     } finally {
       reply.raw.end();
     }
@@ -241,7 +243,7 @@ export const aiRoutes: FastifyPluginAsync = async (fastify) => {
   // Regenerate single block
   fastify.post('/resumes/:id/ai/regenerate', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const resume = dbStore.getResume(id, request.session);
+    const resume = await dbStore.getResume(id, request.session);
     if (!resume) {
       return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Резюме не найдено' } });
     }

@@ -11,10 +11,8 @@ declare module 'fastify' {
 
 const sessionPlugin: FastifyPluginAsync = async (fastify) => {
   fastify.addHook('preHandler', async (request, reply) => {
-    // Без загруженных данных нельзя проверить, чьё это резюме.
-    await dbStore.ready;
     const rawSid = request.cookies.sid;
-    const { session, token, isNew } = dbStore.getOrCreateSession(rawSid);
+    const { session, token, isNew } = await dbStore.getOrCreateSession(rawSid);
 
     if (isNew) {
       reply.setCookie('sid', token, {

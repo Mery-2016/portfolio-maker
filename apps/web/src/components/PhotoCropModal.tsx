@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import Cropper from 'react-easy-crop';
 import { RotateCw, X } from 'lucide-react';
-import { uploadPhoto } from '../lib/api.js';
+import { ApiError, uploadPhoto } from '../lib/api.js';
 import { useResumeStore } from '../store/resume.js';
 
 interface PhotoCropModalProps {
@@ -11,7 +11,7 @@ interface PhotoCropModalProps {
 }
 
 export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ imageSrc, onClose, onSuccess }) => {
-  const { data } = useResumeStore();
+  const { data, showToast } = useResumeStore();
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
@@ -73,7 +73,7 @@ export const PhotoCropModal: React.FC<PhotoCropModalProps> = ({ imageSrc, onClos
       onSuccess(res.photoUrl);
       onClose();
     } catch (err) {
-      console.error('Failed to crop photo:', err);
+      showToast(err instanceof ApiError ? err.message : 'Не удалось сохранить фото. Попробуйте ещё раз');
     } finally {
       setIsUploading(false);
     }

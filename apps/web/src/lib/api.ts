@@ -2,19 +2,32 @@ import { ResumeData, DeepPartial } from '@cvb/shared';
 
 const API_BASE = '/api/v1';
 
+/** Сервер ответил отказом. Обрыв связи остаётся обычной ошибкой fetch. */
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function check(res: Response): Promise<Response> {
+  if (res.ok) return res;
+  const body = await res.json().catch(() => null);
+  throw new ApiError(res.status, body?.error?.message || 'Сервер не ответил. Попробуйте ещё раз');
+}
+
 export async function fetchSession() {
   const res = await fetch(`${API_BASE}/session`, { credentials: 'include' });
   return res.json();
 }
 
 export async function fetchResumes() {
-  const res = await fetch(`${API_BASE}/resumes`, { credentials: 'include' });
+  const res = await check(await fetch(`${API_BASE}/resumes`, { credentials: 'include' }));
   return res.json();
 }
 
 export async function fetchResume(id: string): Promise<{ id: string; version: number; data: ResumeData; photoUrl?: string }> {
   const res = await fetch(`${API_BASE}/resumes/${id}`, { credentials: 'include' });
-  if (!res.ok) throw new Error('Failed to fetch resume');
+  await check(res);
   return res.json();
 }
 
@@ -25,6 +38,7 @@ export async function createResume(id?: string, language = 'ru') {
     credentials: 'include',
     body: JSON.stringify({ id, language }),
   });
+  await check(res);
   return res.json();
 }
 
@@ -48,9 +62,7 @@ export async function patchResume(
     return { status: 'conflict', version: json.version, data: json.data };
   }
 
-  if (!res.ok) {
-    throw new Error('Patch failed');
-  }
+  await check(res);
 
   const json = await res.json();
   return { status: 'ok', version: json.version };
@@ -61,7 +73,7 @@ export async function deleteResume(id: string) {
     method: 'DELETE',
     credentials: 'include',
   });
-  return res.ok;
+  await check(res);
 }
 
 export async function duplicateResume(id: string) {
@@ -69,6 +81,7 @@ export async function duplicateResume(id: string) {
     method: 'POST',
     credentials: 'include',
   });
+  await check(res);
   return res.json();
 }
 
@@ -82,7 +95,7 @@ export async function uploadPhoto(id: string, blob: Blob): Promise<{ photoKey: s
     body: formData,
   });
 
-  if (!res.ok) throw new Error('Upload photo failed');
+  await check(res);
   return res.json();
 }
 
@@ -91,7 +104,7 @@ export async function deletePhoto(id: string) {
     method: 'DELETE',
     credentials: 'include',
   });
-  return res.ok;
+  await check(res);
 }
 
 export async function checkCompleteness(id: string) {
@@ -131,6 +144,7 @@ export async function startExport(id: string, format: 'pdf-desktop' | 'pdf-mobil
     credentials: 'include',
     body: JSON.stringify({ format }),
   });
+  await check(res);
   return res.json();
 }
 

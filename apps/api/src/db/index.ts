@@ -48,99 +48,96 @@ export interface DbAiGeneration {
 }
 
 const DATA_DIR = process.env.DATA_DIR || (process.env.VERCEL ? '/tmp/data' : path.resolve(process.cwd(), 'data'));
-const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const EXPORTS_DIR = path.join(DATA_DIR, 'exports');
 
 try {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   if (!fs.existsSync(EXPORTS_DIR)) fs.mkdirSync(EXPORTS_DIR, { recursive: true });
 } catch {
   // Ignored in read-only filesystems
 }
 
+/** База не приняла или не отдала данные: посетителю нельзя отвечать «сохранено». */
+export class StorageError extends Error {
+  statusCode = 503;
+  code = 'STORAGE_UNAVAILABLE';
+}
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/**
+ * С DATABASE_URL всё читается из Neon и пишется в Neon при каждом запросе: у серверов Vercel нет общей памяти.
+ * Без DATABASE_URL (разработка) данные лежат в памяти и файле.
+ */
 class DatabaseStore {
   private sessions: Map<string, DbSession> = new Map(); // tokenHash -> DbSession
   private resumes: Map<string, DbResume> = new Map(); // id -> DbResume
   private exports: Map<string, DbExport> = new Map(); // id -> DbExport
   private aiGenerations: DbAiGeneration[] = [];
   private dbFilePath = path.join(DATA_DIR, 'store.json');
-  public ready: Promise<void> = Promise.resolve();
   private neonSql: NeonQueryFunction<false, false> | null = null;
 
   constructor() {
     const dbUrl = process.env.DATABASE_URL;
     if (dbUrl) {
-      try {
-        this.neonSql = neon(dbUrl);
-        this.ready = this.loadFromNeon().catch(err => console.error('Neon initial load error:', err));
-      } catch (err) {
-        console.error('Failed to init Neon connection:', err);
-      }
+      this.neonSql = neon(dbUrl);
+    } else {
+      this.loadFromFile();
     }
-    this.loadFromFile();
   }
 
-  private async loadFromNeon() {
-    if (!this.neonSql) return;
+  private async query(run: (sql: NeonQueryFunction<false, false>) => Promise<unknown>): Promise<any[]> {
+    if (!this.neonSql) {
+      // На сервере без базы запись осталась бы во временной папке и пропала.
+      throw new StorageError('DATABASE_URL is not set');
+    }
     try {
-      const sessionRows = await this.neonSql`SELECT * FROM sessions`;
-      for (const s of sessionRows as any[]) {
-        this.sessions.set(s.token_hash, {
-          id: s.id,
-          userId: s.user_id,
-          tokenHash: s.token_hash,
-          createdAt: s.created_at,
-          expiresAt: s.expires_at,
-        });
-      }
-
-      const resumeRows = await this.neonSql`SELECT * FROM resumes ORDER BY updated_at DESC`;
-      for (const r of resumeRows as any[]) {
-        this.resumes.set(r.id, {
-          id: r.id,
-          ownerUserId: r.owner_user_id,
-          ownerSession: r.owner_session,
-          title: r.title,
-          data: typeof r.data === 'string' ? JSON.parse(r.data) : r.data,
-          version: r.version,
-          publicSlug: r.public_slug,
-          createdAt: r.created_at,
-          updatedAt: r.updated_at,
-        });
-      }
-      console.log(`Synchronized from Neon: ${sessionRows.length} sessions, ${resumeRows.length} resumes.`);
+      return (await run(this.neonSql)) as any[];
     } catch (err) {
-      console.error('Failed to load data from Neon:', err);
+      console.error('Neon error:', err);
+      throw new StorageError('Neon query failed');
     }
   }
 
-  private syncSessionToNeon(session: DbSession) {
-    if (!this.neonSql) return;
-    this.neonSql`
-      INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at)
-      VALUES (${session.id}, ${session.userId}, ${session.tokenHash}, ${session.createdAt}, ${session.expiresAt})
-      ON CONFLICT (token_hash) DO NOTHING
-    `.catch(err => console.error('Neon syncSession error:', err));
+  private get usesNeon() {
+    return Boolean(this.neonSql) || process.env.NODE_ENV === 'production';
   }
 
-  private syncResumeToNeon(resume: DbResume) {
-    if (!this.neonSql) return;
-    this.neonSql`
-      INSERT INTO resumes (id, owner_user_id, owner_session, title, data, version, public_slug, created_at, updated_at)
-      VALUES (${resume.id}, ${resume.ownerUserId}, ${resume.ownerSession}, ${resume.title}, ${JSON.stringify(resume.data)}, ${resume.version}, ${resume.publicSlug || null}, ${resume.createdAt}, ${resume.updatedAt})
-      ON CONFLICT (id) DO UPDATE SET
-        title = EXCLUDED.title,
-        data = EXCLUDED.data,
-        version = EXCLUDED.version,
-        updated_at = EXCLUDED.updated_at
-      WHERE resumes.owner_session = EXCLUDED.owner_session
-    `.catch(err => console.error('Neon syncResume error:', err));
+  private toResume(r: any): DbResume {
+    return {
+      id: r.id,
+      ownerUserId: r.owner_user_id,
+      ownerSession: r.owner_session,
+      title: r.title,
+      data: typeof r.data === 'string' ? JSON.parse(r.data) : r.data,
+      version: r.version,
+      publicSlug: r.public_slug,
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
   }
 
-  private deleteResumeFromNeon(id: string) {
-    if (!this.neonSql) return;
-    this.neonSql`DELETE FROM resumes WHERE id = ${id}`.catch(err => console.error('Neon deleteResume error:', err));
+  private async findResume(id: string): Promise<DbResume | null> {
+    if (!this.usesNeon) return this.resumes.get(id) || null;
+    if (!UUID.test(id)) return null;
+    const [row] = await this.query(sql => sql`SELECT * FROM resumes WHERE id = ${id}`);
+    return row ? this.toResume(row) : null;
+  }
+
+  private async insertResume(resume: DbResume) {
+    if (this.usesNeon) {
+      await this.query(sql => sql`
+        INSERT INTO resumes (id, owner_user_id, owner_session, title, data, version, public_slug, created_at, updated_at)
+        VALUES (${resume.id}, ${resume.ownerUserId}, ${resume.ownerSession}, ${resume.title}, ${JSON.stringify(resume.data)}, ${resume.version}, ${resume.publicSlug || null}, ${resume.createdAt}, ${resume.updatedAt})
+      `);
+      return;
+    }
+    this.resumes.set(resume.id, resume);
+    this.persist();
+  }
+
+  private isOwner(resume: DbResume, session: DbSession) {
+    return Boolean(session.userId && resume.ownerUserId === session.userId) || resume.ownerSession === session.id;
   }
 
   private loadFromFile() {
@@ -172,10 +169,16 @@ class DatabaseStore {
   }
 
   // --- SESSIONS ---
-  public getOrCreateSession(token: string | undefined): { session: DbSession; token: string; isNew: boolean } {
+  private async findSession(tokenHash: string): Promise<DbSession | undefined> {
+    if (!this.usesNeon) return this.sessions.get(tokenHash);
+    const [s] = await this.query(sql => sql`SELECT * FROM sessions WHERE token_hash = ${tokenHash}`);
+    return s && { id: s.id, userId: s.user_id, tokenHash: s.token_hash, createdAt: s.created_at, expiresAt: s.expires_at };
+  }
+
+  public async getOrCreateSession(token: string | undefined): Promise<{ session: DbSession; token: string; isNew: boolean }> {
     if (token) {
       const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-      const existing = this.sessions.get(tokenHash);
+      const existing = await this.findSession(tokenHash);
       if (existing && new Date(existing.expiresAt) > new Date()) {
         return { session: existing, token, isNew: false };
       }
@@ -194,39 +197,37 @@ class DatabaseStore {
       expiresAt,
     };
 
-    this.sessions.set(tokenHash, session);
-    this.persist();
-    this.syncSessionToNeon(session);
+    if (this.usesNeon) {
+      await this.query(sql => sql`
+        INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at)
+        VALUES (${session.id}, ${session.userId}, ${session.tokenHash}, ${session.createdAt}, ${session.expiresAt})
+      `);
+    } else {
+      this.sessions.set(tokenHash, session);
+      this.persist();
+    }
     return { session, token: newToken, isNew: true };
   }
 
   // --- RESUMES ---
-  public listResumes(session: DbSession): Array<{ id: string; title: string; updatedAt: string; templateId: string; thumbnailUrl?: string }> {
-    const list: Array<{ id: string; title: string; updatedAt: string; templateId: string; thumbnailUrl?: string }> = [];
-    for (const r of this.resumes.values()) {
-      const isOwner = (session.userId && r.ownerUserId === session.userId) || r.ownerSession === session.id;
-      if (isOwner) {
-        list.push({
-          id: r.id,
-          title: r.title,
-          updatedAt: r.updatedAt,
-          templateId: r.data.design.templateId,
-          thumbnailUrl: r.data.personal.photoUrl,
-        });
-      }
-    }
-    return list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  public async listResumes(session: DbSession): Promise<Array<{ id: string; title: string; updatedAt: string; templateId: string }>> {
+    const own = this.usesNeon
+      ? (await this.query(sql => sql`
+          SELECT * FROM resumes WHERE owner_session = ${session.id} OR owner_user_id = ${session.userId}
+        `)).map(r => this.toResume(r))
+      : Array.from(this.resumes.values());
+    return own
+      .filter(r => this.isOwner(r, session))
+      .map(r => ({ id: r.id, title: r.title, updatedAt: r.updatedAt, templateId: r.data.design.templateId }))
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
   }
 
-  public getResume(id: string, session: DbSession): DbResume | null {
-    const resume = this.resumes.get(id);
-    if (!resume) return null;
-    const isOwner = (session.userId && resume.ownerUserId === session.userId) || resume.ownerSession === session.id;
-    if (!isOwner) return null;
-    return resume;
+  public async getResume(id: string, session: DbSession): Promise<DbResume | null> {
+    const resume = await this.findResume(id);
+    return resume && this.isOwner(resume, session) ? resume : null;
   }
 
-  public createResume(session: DbSession, language: any = 'ru'): DbResume {
+  public async createResume(session: DbSession, language: any = 'ru'): Promise<DbResume> {
     // Номер выбирает только сервер: с чужим номером можно было перезаписать чужое резюме.
     const resumeId = crypto.randomUUID();
     const data = createDefaultResumeData(resumeId, language);
@@ -243,25 +244,23 @@ class DatabaseStore {
       updatedAt: now,
     };
 
-    this.resumes.set(resumeId, resume);
-    this.persist();
-    this.syncResumeToNeon(resume);
+    await this.insertResume(resume);
     return resume;
   }
 
-  public updateResume(
+  /** Возвращает «ok» только после того, как база подтвердила запись. */
+  public async updateResume(
     id: string,
     expectedVersion: number,
     patch: any,
     session: DbSession
-  ): { status: 'ok'; version: number } | { status: 'conflict'; version: number; data: ResumeData } {
-    const resume = this.resumes.get(id);
+  ): Promise<{ status: 'ok'; version: number } | { status: 'conflict'; version: number; data: ResumeData }> {
+    const resume = await this.findResume(id);
     if (!resume) {
       throw new Error('NOT_FOUND');
     }
 
-    const isOwner = (session.userId && resume.ownerUserId === session.userId) || resume.ownerSession === session.id;
-    if (!isOwner) {
+    if (!this.isOwner(resume, session)) {
       throw new Error('FORBIDDEN');
     }
 
@@ -297,20 +296,32 @@ class DatabaseStore {
       updatedAt: new Date().toISOString(),
     };
 
-    resume.data = merged;
-    resume.version += 1;
-    resume.updatedAt = new Date().toISOString();
+    const next: DbResume = { ...resume, data: merged, version: resume.version + 1, updatedAt: merged.updatedAt };
     if (merged.personal.fullName) {
-      resume.title = `${merged.personal.fullName} — ${merged.personal.position || 'Резюме'}`;
+      next.title = `${merged.personal.fullName} — ${merged.personal.position || 'Резюме'}`;
     }
 
-    this.persist();
-    this.syncResumeToNeon(resume);
-    return { status: 'ok', version: resume.version };
+    if (this.usesNeon) {
+      const saved = await this.query(sql => sql`
+        UPDATE resumes SET title = ${next.title}, data = ${JSON.stringify(next.data)}, version = ${next.version}, updated_at = ${next.updatedAt}
+        WHERE id = ${id} AND version = ${expectedVersion}
+        RETURNING version
+      `);
+      if (saved.length === 0) {
+        // Пока шёл запрос, резюме изменила или удалила другая вкладка.
+        const fresh = await this.findResume(id);
+        if (!fresh) throw new Error('NOT_FOUND');
+        return { status: 'conflict', version: fresh.version, data: fresh.data };
+      }
+    } else {
+      this.resumes.set(id, next);
+      this.persist();
+    }
+    return { status: 'ok', version: next.version };
   }
 
-  public duplicateResume(id: string, session: DbSession): DbResume {
-    const original = this.getResume(id, session);
+  public async duplicateResume(id: string, session: DbSession): Promise<DbResume> {
+    const original = await this.getResume(id, session);
     if (!original) throw new Error('NOT_FOUND');
 
     const newId = crypto.randomUUID();
@@ -329,18 +340,18 @@ class DatabaseStore {
       updatedAt: new Date().toISOString(),
     };
 
-    this.resumes.set(newId, clone);
-    this.persist();
-    this.syncResumeToNeon(clone);
+    await this.insertResume(clone);
     return clone;
   }
 
-  public deleteResume(id: string, session: DbSession): boolean {
-    const resume = this.getResume(id, session);
-    if (!resume) return false;
-    this.resumes.delete(id);
-    this.persist();
-    this.deleteResumeFromNeon(id);
+  public async deleteResume(id: string, session: DbSession): Promise<boolean> {
+    if (!(await this.getResume(id, session))) return false;
+    if (this.usesNeon) {
+      await this.query(sql => sql`DELETE FROM resumes WHERE id = ${id}`);
+    } else {
+      this.resumes.delete(id);
+      this.persist();
+    }
     return true;
   }
 
@@ -390,13 +401,6 @@ class DatabaseStore {
       Object.assign(exp, updates);
       this.persist();
     }
-  }
-
-  public savePhoto(resumeId: string, buffer: Buffer, ext: string = 'webp'): string {
-    const filename = `${resumeId}_${Date.now()}.${ext}`;
-    const filePath = path.join(UPLOADS_DIR, filename);
-    fs.writeFileSync(filePath, buffer);
-    return `/uploads/${filename}`;
   }
 }
 

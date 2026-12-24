@@ -5,13 +5,13 @@ import { Lang } from '@cvb/shared';
 export const resumesRoutes: FastifyPluginAsync = async (fastify) => {
   // List
   fastify.get('/resumes', async (request) => {
-    return dbStore.listResumes(request.session);
+    return await dbStore.listResumes(request.session);
   });
 
   // Create
   fastify.post('/resumes', async (request, reply) => {
     const body = (request.body || {}) as { language?: Lang };
-    const resume = dbStore.createResume(request.session, body.language || 'ru');
+    const resume = await dbStore.createResume(request.session, body.language || 'ru');
     return reply.status(201).send({
       id: resume.id,
       version: resume.version,
@@ -22,7 +22,7 @@ export const resumesRoutes: FastifyPluginAsync = async (fastify) => {
   // Get by ID
   fastify.get('/resumes/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const resume = dbStore.getResume(id, request.session);
+    const resume = await dbStore.getResume(id, request.session);
     if (!resume) {
       return reply.status(404).send({
         error: { code: 'NOT_FOUND', message: 'Резюме не найдено' },
@@ -37,7 +37,7 @@ export const resumesRoutes: FastifyPluginAsync = async (fastify) => {
   });
 
   // PATCH with optimistic locking
-  fastify.patch('/resumes/:id', async (request, reply) => {
+  fastify.patch('/resumes/:id', { bodyLimit: 3 * 1024 * 1024 }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const body = request.body as { version: number; patch: any };
 
@@ -48,7 +48,7 @@ export const resumesRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     try {
-      const result = dbStore.updateResume(id, body.version, body.patch, request.session);
+      const result = await dbStore.updateResume(id, body.version, body.patch, request.session);
       if (result.status === 'conflict') {
         return reply.status(409).send({
           error: {
@@ -71,9 +71,7 @@ export const resumesRoutes: FastifyPluginAsync = async (fastify) => {
           error: { code: 'FORBIDDEN', message: 'Доступ запрещён' },
         });
       }
-      return reply.status(500).send({
-        error: { code: 'SERVER_ERROR', message: err.message },
-      });
+      throw err;
     }
   });
 
@@ -81,9 +79,10 @@ export const resumesRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post('/resumes/:id/duplicate', async (request, reply) => {
     const { id } = request.params as { id: string };
     try {
-      const clone = dbStore.duplicateResume(id, request.session);
+      const clone = await dbStore.duplicateResume(id, request.session);
       return reply.status(201).send({ id: clone.id });
     } catch (err: any) {
+      if (err.message !== 'NOT_FOUND') throw err;
       return reply.status(404).send({
         error: { code: 'NOT_FOUND', message: 'Резюме не найдено' },
       });
@@ -93,7 +92,7 @@ export const resumesRoutes: FastifyPluginAsync = async (fastify) => {
   // Delete
   fastify.delete('/resumes/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const deleted = dbStore.deleteResume(id, request.session);
+    const deleted = await dbStore.deleteResume(id, request.session);
     if (!deleted) {
       return reply.status(404).send({
         error: { code: 'NOT_FOUND', message: 'Резюме не найдено' },

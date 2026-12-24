@@ -12,6 +12,7 @@ export const Home: React.FC = () => {
   const navigate = useNavigate();
   const { themeMode, toggleTheme, initResume } = useResumeStore();
   const [userResumes, setUserResumes] = useState<any[]>([]);
+  const [problem, setProblem] = useState('');
   const [hoveredFanIndex, setHoveredFanIndex] = useState<number | null>(null);
 
   const sampleData = createSampleResumeData();
@@ -21,19 +22,17 @@ export const Home: React.FC = () => {
       .then((res) => {
         if (Array.isArray(res)) setUserResumes(res);
       })
-      .catch(() => {});
+      .catch(() => setProblem('Не удалось загрузить ваши резюме. Обновите страницу'));
   }, []);
 
   const handleCreateNew = async () => {
+    setProblem('');
     try {
       const res = await createResume(undefined, 'ru');
       initResume(res.id, res.data, res.version);
       navigate(`/r/${res.id}/edit`);
     } catch {
-      // Fallback offline create
-      const id = 'res_' + Date.now();
-      initResume(id);
-      navigate(`/r/${id}/edit`);
+      setProblem('Не удалось создать резюме: сервер не отвечает. Попробуйте ещё раз');
     }
   };
 
@@ -44,10 +43,10 @@ export const Home: React.FC = () => {
   const handleDuplicate = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
     try {
-      const res = await duplicateResume(id);
-      setUserResumes(prev => [res, ...prev]);
-    } catch (err) {
-      console.error(err);
+      await duplicateResume(id);
+      setUserResumes(await fetchResumes());
+    } catch {
+      setProblem('Не удалось скопировать резюме. Попробуйте ещё раз');
     }
   };
 
@@ -56,8 +55,8 @@ export const Home: React.FC = () => {
     try {
       await deleteResume(id);
       setUserResumes(prev => prev.filter(r => r.id !== id));
-    } catch (err) {
-      console.error(err);
+    } catch {
+      setProblem('Не удалось удалить резюме. Попробуйте ещё раз');
     }
   };
 
@@ -110,6 +109,8 @@ export const Home: React.FC = () => {
             </div>
 
             {/* Existing user resumes list if any */}
+            {problem && <p role="alert" className="text-sm text-[var(--brick)]">{problem}</p>}
+
             {userResumes.length > 0 && (
               <div className="pt-6 border-t border-[var(--rule)] space-y-3">
                 <div className="text-xs font-medium uppercase tracking-wider text-[var(--ink-2)]">

@@ -11,7 +11,7 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
   // Request export
   fastify.post('/resumes/:id/export', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const resume = dbStore.getResume(id, request.session);
+    const resume = await dbStore.getResume(id, request.session);
     if (!resume) {
       return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Резюме не найдено' } });
     }
@@ -179,7 +179,7 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get('/exports/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
     const exp = dbStore.getExport(id);
-    if (!exp || !dbStore.getResume(exp.resumeId, request.session)) {
+    if (!exp || !(await dbStore.getResume(exp.resumeId, request.session))) {
       return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Экспорт не найден' } });
     }
     return {
@@ -193,7 +193,7 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
   // Render route data for Puppeteer
   fastify.get('/render-data/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const resume = dbStore.getResume(id, request.session);
+    const resume = await dbStore.getResume(id, request.session);
     if (!resume) {
       return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Резюме не найдено' } });
     }

@@ -41,6 +41,8 @@ export const EditorialMode: React.FC = () => {
 
       const decoder = new TextDecoder();
       let buffer = '';
+      let failure = '';
+      let finished = false;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -69,7 +71,10 @@ export const EditorialMode: React.FC = () => {
               const payload = JSON.parse(eventData);
               if (eventName === 'stage') {
                 setActiveStage(payload.stage === 'skills' ? 'Сверяю навыки...' : 'Редактирую текст...');
+              } else if (eventName === 'error') {
+                failure = payload.message || 'Не удалось завершить правку';
               } else {
+                if (eventName === 'done') finished = true;
                 applyAiEvent(eventName, payload);
               }
             } catch (err) {
@@ -79,6 +84,7 @@ export const EditorialMode: React.FC = () => {
         }
       }
 
+      if (failure || !finished) throw new Error(failure || 'Правка прервалась. Попробуйте ещё раз');
       showToast('Текст отредактирован. Вы можете принять или изменить правки');
     } catch (err: any) {
       console.error(err);

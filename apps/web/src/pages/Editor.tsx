@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { useResumeStore } from '../store/resume.js';
-import { fetchResume } from '../lib/api.js';
+import { ApiError, fetchResume } from '../lib/api.js';
 import { TableOfContents } from '../components/TableOfContents.js';
 import { StepPersonal } from '../features/wizard/StepPersonal.js';
 import { StepContacts } from '../features/wizard/StepContacts.js';
@@ -34,22 +34,30 @@ export const Editor: React.FC = () => {
     toggleTheme,
   } = useResumeStore();
 
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing' | 'failed'>('loading');
+  const [attempt, setAttempt] = useState(0);
   const [exportOpen, setExportOpen] = useState(false);
   const [scale, setScale] = useState(0.85);
   const deskRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (id) {
-      fetchResume(id)
-        .then((res) => {
-          initResume(id, res.data, res.version);
-        })
-        .catch(() => {
-          // Fallback init
-          initResume(id);
-        });
-    }
-  }, [id, initResume]);
+    if (!id) return;
+    let active = true;
+    setLoadState('loading');
+    fetchResume(id)
+      .then((res) => {
+        if (!active) return;
+        initResume(id, res.data, res.version);
+        setLoadState('ready');
+      })
+      .catch((err) => {
+        // Пустую форму не открываем: правка в ней затёрла бы настоящее резюме.
+        if (active) setLoadState(err instanceof ApiError && err.status === 404 ? 'missing' : 'failed');
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, attempt, initResume]);
 
   // Adjust preview sheet scale dynamically to fit available desk width
   useEffect(() => {
@@ -94,9 +102,32 @@ export const Editor: React.FC = () => {
 
   const getSaveIndicatorText = () => {
     if (saveState === 'saving') return 'Сохраняется…';
-    if (saveState === 'offline') return 'Нет сети. Изменения на этом устройстве';
+    if (saveState === 'offline') return 'Нет сети. Изменения пока только на этом устройстве';
+    if (saveState === 'error') return 'Не сохранено. Изменения пока только на этом устройстве';
     return lastSavedAt || 'Сохранено';
   };
+
+  if (loadState !== 'ready') {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[var(--paper)] text-[var(--ink)] font-ui">
+        <p role="status">
+          {loadState === 'loading' && 'Открываем резюме…'}
+          {loadState === 'missing' && 'Резюме не найдено'}
+          {loadState === 'failed' && 'Не удалось открыть резюме. Ваши данные не изменены'}
+        </p>
+        {loadState === 'failed' && (
+          <button type="button" onClick={() => setAttempt(n => n + 1)} className="px-4 py-2 bg-[var(--lazur)] text-white rounded-[var(--radius-1)]">
+            Повторить
+          </button>
+        )}
+        {loadState !== 'loading' && (
+          <button type="button" onClick={() => navigate('/')} className="text-sm text-[var(--ink-2)] underline">
+            На главную
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="h-screen flex flex-col bg-[var(--paper)] text-[var(--ink)] overflow-hidden font-ui">
@@ -118,7 +149,7 @@ export const Editor: React.FC = () => {
 
         <div className="flex items-center gap-5">
           {/* Autosave status text */}
-          <div className="text-xs text-[var(--ink-2)] font-mono transition-opacity">
+          <div role="status" className={`text-xs font-mono transition-opacity ${saveState === 'error' || saveState === 'offline' ? 'text-[var(--brick)]' : 'text-[var(--ink-2)]'}`}>
             {getSaveIndicatorText()}
           </div>
 

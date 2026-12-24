@@ -6,7 +6,7 @@ import { Upload, Trash2 } from 'lucide-react';
 import { deletePhoto } from '../../lib/api.js';
 
 export const StepPersonal: React.FC = () => {
-  const { data, updateField } = useResumeStore();
+  const { data, updateField, showToast } = useResumeStore();
   const [photoModalOpen, setPhotoModalOpen] = useState(false);
   const [selectedImageSrc, setSelectedImageSrc] = useState<string | null>(null);
   const [positionSuggestions, setPositionSuggestions] = useState<string[]>([]);
@@ -34,7 +34,12 @@ export const StepPersonal: React.FC = () => {
   };
 
   const handleDeletePhoto = async () => {
-    await deletePhoto(data.id);
+    try {
+      await deletePhoto(data.id);
+    } catch {
+      showToast('Не удалось удалить фото. Попробуйте ещё раз');
+      return;
+    }
     updateField('personal.photoUrl', '');
     updateField('personal.photoKey', '');
   };
